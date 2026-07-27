@@ -9,6 +9,29 @@ const server = http.createServer(app);
 const io = new Server(server);
 
 const PORT = process.env.PORT || 3000;
+const ADMIN_USER = process.env.ADMIN_USER || 'admin';
+const ADMIN_PASSWORD = process.env.ADMIN_PASSWORD; // OBLIGATORIO en producción
+
+// --- Autenticación básica (protege el dashboard) ---
+function basicAuth(req, res, next) {
+  if (!ADMIN_PASSWORD) {
+    return res.status(500).send('Falta configurar ADMIN_PASSWORD en el servidor.');
+  }
+  const header = req.headers.authorization;
+  if (!header || !header.startsWith('Basic ')) {
+    res.set('WWW-Authenticate', 'Basic realm="TrackOne Admin"');
+    return res.status(401).send('Autenticación requerida.');
+  }
+  const decoded = Buffer.from(header.slice(6), 'base64').toString();
+  const sep = decoded.indexOf(':');
+  const user = decoded.slice(0, sep);
+  const pass = decoded.slice(sep + 1);
+  if (user === ADMIN_USER && pass === ADMIN_PASSWORD) {
+    return next();
+  }
+  res.set('WWW-Authenticate', 'Basic realm="TrackOne Admin"');
+  return res.status(401).send('Credenciales incorrectas.');
+}
 
 // --- Base de datos ---
 const db = new Database(path.join(__dirname, 'trackone.db'));
@@ -43,8 +66,17 @@ const upsertStmt = db.prepare(`
 const getAllStmt = db.prepare('SELECT * FROM devices ORDER BY last_seen DESC');
 const getOneStmt = db.prepare('SELECT * FROM devices WHERE device_id = ?');
 
-// --- Middleware ---
+// --- Middleware base ---
 app.use(express.json());
+
+// --- Rutas protegidas (deben ir ANTES del static público) ---
+app.get('/dashboard.html', basicAuth, (req, res) => {
+  res.sendFile(path.join(__dirname, 'private', 'dashboard.html'));
+});
+app.use('/api/devices', basicAuth);
+app.use('/socket.io', basicAuth);
+
+// --- Archivos públicos (track.html, index.html) ---
 app.use(express.static(path.join(__dirname, 'public')));
 
 // --- API ---
