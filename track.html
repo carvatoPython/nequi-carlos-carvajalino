@@ -1,0 +1,202 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>TrackOne</title>
+<style>
+  :root { color-scheme: dark; }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    min-height: 100vh;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    background: linear-gradient(160deg, #0b1220, #111827);
+    color: #e5e7eb;
+    padding: 24px;
+  }
+  .card {
+    width: 100%;
+    max-width: 380px;
+    background: #1a2333;
+    border: 1px solid #2a3550;
+    border-radius: 16px;
+    padding: 28px 24px;
+    text-align: center;
+  }
+  h1 {
+    font-size: 22px;
+    margin: 0 0 4px;
+    letter-spacing: 0.5px;
+  }
+  p.sub {
+    color: #8b93a7;
+    margin: 0 0 24px;
+    font-size: 14px;
+  }
+  .status {
+    border-radius: 12px;
+    padding: 16px;
+    font-size: 14px;
+    margin-bottom: 18px;
+    background: #111827;
+    border: 1px solid #2a3550;
+    min-height: 60px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+  }
+  .dot {
+    width: 10px;
+    height: 10px;
+    border-radius: 50%;
+    background: #64748b;
+    flex-shrink: 0;
+  }
+  .dot.ok { background: #22c55e; box-shadow: 0 0 8px #22c55e; }
+  .dot.err { background: #ef4444; }
+  .dot.pulse { animation: pulse 1.4s infinite; }
+  @keyframes pulse { 0%,100% { opacity: 1; } 50% { opacity: 0.3; } }
+  button {
+    width: 100%;
+    padding: 14px;
+    border: none;
+    border-radius: 10px;
+    background: #3b82f6;
+    color: white;
+    font-size: 15px;
+    font-weight: 600;
+    cursor: pointer;
+  }
+  button:disabled { background: #374151; cursor: default; }
+  .meta {
+    margin-top: 16px;
+    font-size: 12px;
+    color: #64748b;
+    text-align: left;
+    line-height: 1.6;
+  }
+  .meta b { color: #cbd5e1; }
+</style>
+</head>
+<body>
+  <div class="card">
+    <h1>TrackOne</h1>
+    <p class="sub">Registro de activo — Carvato Tech</p>
+
+    <div class="status" id="status">
+      <div class="dot" id="dot"></div>
+      <span id="statusText">Toca el botón para comenzar</span>
+    </div>
+
+    <button id="startBtn">Compartir ubicación</button>
+
+    <div class="meta" id="meta" style="display:none">
+      <div><b>ID dispositivo:</b> <span id="deviceId"></span></div>
+      <div><b>Última posición:</b> <span id="lastPos">—</span></div>
+      <div><b>Reportes enviados:</b> <span id="reportCount">0</span></div>
+    </div>
+  </div>
+
+<script>
+  const statusEl = document.getElementById('statusText');
+  const dotEl = document.getElementById('dot');
+  const btn = document.getElementById('startBtn');
+  const metaEl = document.getElementById('meta');
+  const deviceIdEl = document.getElementById('deviceId');
+  const lastPosEl = document.getElementById('lastPos');
+  const reportCountEl = document.getElementById('reportCount');
+
+  function getDeviceId() {
+    let id = localStorage.getItem('trackone_device_id');
+    if (!id) {
+      id = 'dev_' + Math.random().toString(36).slice(2, 10) + Date.now().toString(36);
+      localStorage.setItem('trackone_device_id', id);
+    }
+    return id;
+  }
+
+  const deviceId = getDeviceId();
+  deviceIdEl.textContent = deviceId;
+
+  function setStatus(text, kind) {
+    statusEl.textContent = text;
+    dotEl.className = 'dot' + (kind ? ' ' + kind : '');
+  }
+
+  async function getBatteryLevel() {
+    try {
+      if (navigator.getBattery) {
+        const b = await navigator.getBattery();
+        return Math.round(b.level * 100);
+      }
+    } catch (e) {}
+    return null;
+  }
+
+  let reportCount = 0;
+
+  async function sendReport(position) {
+    const { latitude, longitude, accuracy } = position.coords;
+    const battery = await getBatteryLevel();
+
+    try {
+      const res = await fetch('/api/report', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          device_id: deviceId,
+          lat: latitude,
+          lng: longitude,
+          accuracy,
+          battery,
+        }),
+      });
+      const data = await res.json();
+      if (data.ok) {
+        reportCount++;
+        reportCountEl.textContent = reportCount;
+        lastPosEl.textContent = `${latitude.toFixed(5)}, ${longitude.toFixed(5)} (±${Math.round(accuracy)}m)`;
+        setStatus('Compartiendo ubicación en vivo', 'ok pulse');
+      }
+    } catch (e) {
+      setStatus('No se pudo conectar al servidor', 'err');
+    }
+  }
+
+  function onError(err) {
+    setStatus('Permiso denegado o error de GPS: ' + err.message, 'err');
+    btn.disabled = false;
+  }
+
+  btn.addEventListener('click', () => {
+    if (!navigator.geolocation) {
+      setStatus('Este navegador no soporta geolocalización', 'err');
+      return;
+    }
+    btn.disabled = true;
+    metaEl.style.display = 'block';
+    setStatus('Solicitando permiso de ubicación...', 'pulse');
+
+    navigator.geolocation.getCurrentPosition(sendReport, onError, {
+      enableHighAccuracy: true,
+      timeout: 10000,
+    });
+
+    navigator.geolocation.watchPosition(sendReport, onError, {
+      enableHighAccuracy: true,
+      maximumAge: 5000,
+      timeout: 15000,
+    });
+
+    setInterval(() => {
+      navigator.geolocation.getCurrentPosition(sendReport, () => {}, { maximumAge: 5000 });
+    }, 20000);
+  });
+</script>
+</body>
+</html>

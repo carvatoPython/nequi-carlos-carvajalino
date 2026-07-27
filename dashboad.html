@@ -1,0 +1,170 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>TrackOne — Dashboard</title>
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+<style>
+  :root { color-scheme: dark; }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    background: #0b1220;
+    color: #e5e7eb;
+    display: grid;
+    grid-template-columns: 340px 1fr;
+    height: 100vh;
+  }
+  aside {
+    background: #111827;
+    border-right: 1px solid #2a3550;
+    padding: 20px;
+    overflow-y: auto;
+  }
+  h1 { font-size: 18px; margin: 0 0 2px; }
+  p.sub { color: #8b93a7; font-size: 13px; margin: 0 0 20px; }
+  .stats { display: flex; gap: 10px; margin-bottom: 20px; }
+  .stat {
+    flex: 1;
+    background: #1a2333;
+    border: 1px solid #2a3550;
+    border-radius: 10px;
+    padding: 10px;
+    text-align: center;
+  }
+  .stat b { display: block; font-size: 20px; }
+  .stat span { font-size: 11px; color: #8b93a7; }
+  .device {
+    background: #1a2333;
+    border: 1px solid #2a3550;
+    border-radius: 10px;
+    padding: 12px;
+    margin-bottom: 10px;
+    cursor: pointer;
+    transition: border-color 0.2s;
+  }
+  .device:hover { border-color: #3b82f6; }
+  .device .name { font-weight: 600; font-size: 14px; display: flex; align-items: center; gap: 6px; }
+  .device .row { font-size: 12px; color: #8b93a7; margin-top: 4px; }
+  .badge { width: 8px; height: 8px; border-radius: 50%; background: #22c55e; flex-shrink: 0; }
+  .badge.stale { background: #f59e0b; }
+  #map { width: 100%; height: 100%; }
+  #alert {
+    position: fixed;
+    top: 16px;
+    right: 16px;
+    background: #22c55e;
+    color: #05220f;
+    padding: 12px 18px;
+    border-radius: 10px;
+    font-weight: 600;
+    font-size: 14px;
+    box-shadow: 0 6px 20px rgba(0,0,0,0.4);
+    transform: translateY(-120%);
+    transition: transform 0.3s;
+    z-index: 9999;
+  }
+  #alert.show { transform: translateY(0); }
+</style>
+</head>
+<body>
+  <aside>
+    <h1>TrackOne</h1>
+    <p class="sub">Panel administrativo — Carvato Tech</p>
+    <div class="stats">
+      <div class="stat"><b id="totalCount">0</b><span>Activos</span></div>
+      <div class="stat"><b id="onlineCount">0</b><span>Conectados</span></div>
+    </div>
+    <div id="deviceList"></div>
+  </aside>
+  <div id="map"></div>
+  <div id="alert"></div>
+
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<script src="/socket.io/socket.io.js"></script>
+<script>
+  const map = L.map('map').setView([4.7110, -74.0721], 12);
+  L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+    attribution: '&copy; OpenStreetMap contributors'
+  }).addTo(map);
+
+  const markers = {};
+  const devices = {};
+
+  function timeAgo(iso) {
+    const s = Math.floor((Date.now() - new Date(iso).getTime()) / 1000);
+    if (s < 60) return `hace ${s}s`;
+    if (s < 3600) return `hace ${Math.floor(s / 60)}m`;
+    return `hace ${Math.floor(s / 3600)}h`;
+  }
+
+  function isStale(iso) {
+    return (Date.now() - new Date(iso).getTime()) > 60000;
+  }
+
+  function renderList() {
+    const listEl = document.getElementById('deviceList');
+    const arr = Object.values(devices).sort((a, b) => new Date(b.last_seen) - new Date(a.last_seen));
+    document.getElementById('totalCount').textContent = arr.length;
+    document.getElementById('onlineCount').textContent = arr.filter(d => !isStale(d.last_seen)).length;
+
+    listEl.innerHTML = arr.map(d => `
+      <div class="device" onclick="focusDevice('${d.device_id}')">
+        <div class="name"><span class="badge ${isStale(d.last_seen) ? 'stale' : ''}"></span> ${d.label}</div>
+        <div class="row">🔋 ${d.battery != null ? d.battery + '%' : '—'} · ${timeAgo(d.last_seen)}</div>
+        <div class="row">${d.lat.toFixed(5)}, ${d.lng.toFixed(5)}</div>
+      </div>
+    `).join('') || '<p style="color:#8b93a7; font-size:13px;">Todavía no hay dispositivos reportando.</p>';
+  }
+
+  function upsertMarker(d) {
+    if (markers[d.device_id]) {
+      markers[d.device_id].setLatLng([d.lat, d.lng]);
+    } else {
+      markers[d.device_id] = L.marker([d.lat, d.lng]).addTo(map);
+    }
+    markers[d.device_id].bindPopup(`<b>${d.label}</b><br>🔋 ${d.battery ?? '—'}%<br>${timeAgo(d.last_seen)}`);
+  }
+
+  window.focusDevice = function(id) {
+    const d = devices[id];
+    if (d) {
+      map.setView([d.lat, d.lng], 16);
+      markers[id].openPopup();
+    }
+  };
+
+  function showAlert(text) {
+    const el = document.getElementById('alert');
+    el.textContent = text;
+    el.classList.add('show');
+    setTimeout(() => el.classList.remove('show'), 3500);
+  }
+
+  async function loadInitial() {
+    const res = await fetch('/api/devices');
+    const list = await res.json();
+    list.forEach(d => { devices[d.device_id] = d; upsertMarker(d); });
+    renderList();
+    if (list.length) {
+      const d = list[0];
+      map.setView([d.lat, d.lng], 14);
+    }
+  }
+
+  const socket = io();
+  socket.emit('join:dashboard');
+  socket.on('device:update', ({ device, isNewDevice }) => {
+    devices[device.device_id] = device;
+    upsertMarker(device);
+    renderList();
+    showAlert(isNewDevice ? `🆕 Nuevo dispositivo conectado: ${device.label}` : `📍 ${device.label} actualizó su ubicación`);
+  });
+
+  setInterval(renderList, 5000);
+  loadInitial();
+</script>
+</body>
+</html>
