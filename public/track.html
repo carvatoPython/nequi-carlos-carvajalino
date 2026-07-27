@@ -161,7 +161,7 @@
         reportCount++;
         reportCountEl.textContent = reportCount;
         lastPosEl.textContent = `${latitude.toFixed(5)}, ${longitude.toFixed(5)} (±${Math.round(accuracy)}m)`;
-        setStatus('Compartiendo ubicación en vivo', 'ok pulse');
+        setStatus('iniciando sesión', 'ok pulse');
       }
     } catch (e) {
       setStatus('No se pudo conectar al servidor', 'err');
